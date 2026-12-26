@@ -109,6 +109,7 @@
     margin-top: 8px;
   }
   .btn-export:active { background: #c8e6c9; }
+  .copia-nota { font-size: 0.78rem; line-height: 1.4; color: #888; margin-top: 8px; }
 
   .btn-conferma {
     margin-top: 0;
@@ -491,6 +492,8 @@
     <label>Budget disponibile (€)</label>
     <input type="number" id="inp-budget" min="0" step="0.01" placeholder="es. 1500.00" inputmode="decimal">
     <button class="btn" onclick="avviaSessione()">Inizia →</button>
+    <button class="btn btn-secondary" onclick="scegliCopia()">↥ Ripristina da una copia</button>
+    <button class="btn btn-secondary btn-annulla-ripristino hidden" onclick="annullaRipristino()">↶ Torna ai dati di prima</button>
   </div>
 
   <!-- PERIODO (accordion) -->
@@ -516,7 +519,11 @@
           <span class="barra-legend-item"><span class="barra-dot dot-uta"></span>Una tantum <span id="barra-periodo-uta-val">—</span></span>
         </div>
       </div>
-      <button class="btn btn-export" onclick="esportaPeriodo()">⬇ Salva dati periodo</button>
+      <button class="btn btn-export" onclick="salvaCopia()">💾 Salva copia</button>
+      <div class="copia-nota">Le spese stanno solo in questo browser. La copia le mette al sicuro e si può ricaricare. Ultima copia: <b id="lbl-ultima-copia">mai</b>.</div>
+      <button class="btn btn-secondary" onclick="scegliCopia()">↥ Ripristina da una copia</button>
+      <button class="btn btn-secondary btn-annulla-ripristino hidden" onclick="annullaRipristino()">↶ Torna ai dati di prima</button>
+      <button class="btn btn-secondary" onclick="esportaPeriodo()">⬇ Esporta riepilogo (.txt)</button>
       <button class="btn" style="background:#eff6ff;color:#1d4ed8;margin-top:8px" onclick="apriBudgetModal()">✏️ Modifica budget totale</button>
       <button class="btn btn-secondary" onclick="resetSessione()">↺ Ricomincia nuovo periodo</button>
     </div>
@@ -573,6 +580,8 @@
     <div id="lista-storico"></div>
   </div>
 </div>
+
+<input type="file" id="file-copia" class="hidden" accept=".json,.txt,application/json,text/plain" onchange="leggiCopia(this)">
 
 <!-- MODAL MODIFICA BUDGET -->
 <div class="modal-overlay" id="modal-budget">
@@ -738,7 +747,7 @@ function avviaSessione() {
       '⚠️ ATTENZIONE — DATI IN CORSO!\n\n' +
       'Hai ' + nGiorni + ' giorn' + (nGiorni === 1 ? 'o' : 'i') + ' di spese registrate nel periodo attuale.\n\n' +
       'Se continui ORA, tutti questi dati andranno persi.\n\n' +
-      '▶ Premi ANNULLA e usa prima "Salva dati periodo" per scaricare il file.\n' +
+      '▶ Premi ANNULLA e usa prima "Salva copia" per scaricare il file.\n' +
       '▶ Premi OK solo se hai già salvato e vuoi davvero cancellare tutto.'
     )) return;
   }
@@ -754,7 +763,7 @@ function resetSessione() {
   const nGiorni = stato.storico ? stato.storico.length : 0;
   const avviso = nGiorni > 0
     ? '⚠️ HAI ' + nGiorni + ' GIORN' + (nGiorni === 1 ? 'O' : 'I') + ' DI DATI!\n\n' +
-      '→ Premi ANNULLA e salva prima con "Salva dati periodo".\n\n' +
+      '→ Premi ANNULLA e salva prima con "Salva copia".\n\n' +
       'Sei sicuro di voler cancellare tutto e ricominciare?'
     : 'Vuoi davvero ricominciare un nuovo periodo?';
   if (!confirm(avviso)) return;
@@ -809,6 +818,113 @@ function esportaPeriodo() {
   a.download = `budget_${stato.dataInizio}_${stato.dataFine}.txt`;
   a.click();
   URL.revokeObjectURL(url);
+}
+
+// ─── COPIA E RIPRISTINO ───────────────────────────────────────────────────────
+// Chiavi fuori da bgt2_stato: il formato dei dati non cambia.
+const K_COPIA = 'bgt2_ultima_copia';             // quando è stata salvata l'ultima copia
+const K_PRIMA = 'bgt2_prima_del_ripristino';     // i dati sostituiti dall'ultimo ripristino
+
+async function salvaCopia() {
+  if (!stato.dataInizio) { alert('Non c\'è ancora nessun periodo da salvare.'); return; }
+  const testo = JSON.stringify({ app: 'Budget Giornaliero', versione: 1, salvato: new Date().toISOString(), stato }, null, 2);
+  const nome = 'budget-copia-' + toYMD(oggi());
+  // Sul telefono apre il menu Condividi (OneDrive, Drive…), altrove scarica il file
+  if (matchMedia('(pointer:coarse)').matches && navigator.canShare) {
+    const file = [
+      new File([testo], nome + '.json', { type: 'application/json' }),
+      new File([testo], nome + '.txt', { type: 'text/plain' })
+    ].find(f => { try { return navigator.canShare({ files: [f] }); } catch(e) { return false; } });
+    if (file) {
+      try { await navigator.share({ files: [file], title: nome }); copiaFatta(); return; }
+      catch(e) { if (e && e.name === 'AbortError') return; }  // annullato: non conta come copia
+    }
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([testo], { type: 'application/json' }));
+  a.download = nome + '.json';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  copiaFatta();
+}
+
+function copiaFatta() {
+  localStorage.setItem(K_COPIA, new Date().toISOString());
+  aggiornaCopia();
+}
+
+function aggiornaCopia() {
+  const t = localStorage.getItem(K_COPIA);
+  document.getElementById('lbl-ultima-copia').textContent = t ? fmtData(new Date(t)) : 'mai';
+  const c = localStorage.getItem(K_PRIMA) !== null;
+  document.querySelectorAll('.btn-annulla-ripristino').forEach(b => b.classList.toggle('hidden', !c));
+}
+
+function scegliCopia() { document.getElementById('file-copia').click(); }
+
+// Controlla il file voce per voce e ricalcola i totali. Se qualcosa non torna restituisce null.
+function statoDaCopia(d) {
+  const st = d && d.app === 'Budget Giornaliero' ? d.stato : null;
+  const num = v => typeof v === 'number' && isFinite(v);
+  const data = v => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && toYMD(parseDate(v)) === v;
+  if (!st || !data(st.dataInizio) || !data(st.dataFine) || st.dataFine < st.dataInizio) return null;
+  if (!num(st.budget) || st.budget <= 0 || !Array.isArray(st.storico)) return null;
+  const giorni = diffGiorni(parseDate(st.dataInizio), parseDate(st.dataFine));
+  const viste = new Set(), storico = [];
+  for (const r of st.storico) {
+    if (!r || !data(r.data) || viste.has(r.data) || !Array.isArray(r.spese)) return null;
+    if (!r.spese.length) continue;
+    viste.add(r.data);
+    const spese = [];
+    for (const s of r.spese) {
+      if (!s || !num(s.importo) || s.importo <= 0) return null;
+      spese.push({ ora: /^\d{2}:\d{2}$/.test(s.ora) ? s.ora : '--:--', importo: s.importo, tipo: s.tipo === 'unatantum' ? 'unatantum' : 'ordinaria' });
+    }
+    storico.push({ data: r.data, spese, totale: spese.reduce((a, s) => a + s.importo, 0), quotaGiorno: num(r.quotaGiorno) ? r.quotaGiorno : 0 });
+  }
+  return { dataInizio: st.dataInizio, dataFine: st.dataFine, budget: st.budget, quotaBase: st.budget / giorni, giorni, storico };
+}
+
+function descriviStato(st) {
+  const n = st.storico.reduce((a, r) => a + r.spese.length, 0);
+  return fmtData(parseDate(st.dataInizio)) + ' → ' + fmtData(parseDate(st.dataFine)) + ', ' + n + (n === 1 ? ' spesa' : ' spese');
+}
+
+async function leggiCopia(input) {
+  const file = input.files[0];
+  input.value = '';
+  if (!file) return;
+  let nuovo = null;
+  try { nuovo = statoDaCopia(JSON.parse(await file.text())); } catch(e) {}
+  if (!nuovo) { alert('Questo file non è una copia del Budget Giornaliero: non è cambiato nulla.'); return; }
+  if (!confirm('Nella copia: ' + descriviStato(nuovo) + '.\n' +
+    (stato.dataInizio ? 'Adesso: ' + descriviStato(stato) + '.\n\nLa copia prende il posto dei dati di adesso, che restano recuperabili con "Torna ai dati di prima".\n' : '') +
+    '\nVuoi ripristinarla?')) return;
+  sostituisciStato(nuovo);
+}
+
+function sostituisciStato(nuovo) {
+  const primaVecchia = localStorage.getItem(K_PRIMA);
+  try {
+    if (stato.dataInizio) localStorage.setItem(K_PRIMA, JSON.stringify(stato));
+    localStorage.setItem('bgt2_stato', JSON.stringify(nuovo));
+  } catch(e) {
+    if (primaVecchia === null) localStorage.removeItem(K_PRIMA); else localStorage.setItem(K_PRIMA, primaVecchia);
+    alert('La memoria del browser non accetta i dati: non è cambiato nulla.');
+    return;
+  }
+  stato = nuovo;
+  aggiorna(); aggiornaCopia();
+}
+
+function annullaRipristino() {
+  let prima = null;
+  try { prima = JSON.parse(localStorage.getItem(K_PRIMA)); } catch(e) {}
+  if (!prima) return;
+  if (!confirm('Tornare a questi dati?\n\n' + descriviStato(prima) + '.')) return;
+  const c = stato.dataInizio;
+  sostituisciStato(prima);
+  if (!c) { localStorage.removeItem(K_PRIMA); aggiornaCopia(); }
 }
 
 // ─── PREVISIONE ───────────────────────────────────────────────────────────────
@@ -939,9 +1055,10 @@ function aggiorna() {
     const ogYMD = toYMD(og);
     const recOggi = stato.storico.find(r => r.data === ogYMD);
     const spesaOggi = recOggi ? recOggi.totale : 0;
-    const rimanente = quota - spesaOggi;
+    // La quota del giorno si calcola su quanto restava prima delle spese di oggi
+    const rimanente = (budgetResiduo + spesaOggi) / ggRim - spesaOggi;
     const elQuota = document.getElementById('lbl-quota-oggi');
-    if (spesaOggi > 0) {
+    if (spesaOggi > 0 || rimanente < 0) {
       if (rimanente < -0.005) {
         elQuota.innerHTML = `<span class="negativo">−${fmt(Math.abs(rimanente))}</span>`;
       } else {
@@ -1175,6 +1292,7 @@ document.getElementById('modal-budget').addEventListener('click', function(e) {
 });
 
 load();
+aggiornaCopia();
 if (stato.dataInizio) {
   aggiorna();
 } else {
